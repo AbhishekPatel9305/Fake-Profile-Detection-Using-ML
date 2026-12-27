@@ -13,13 +13,16 @@ import pandas as pd
 
 from src.features import (
     FEATURE_LABELS,
+    PUBLIC_RAW_COLUMNS,
     RAW_FEATURE_COLUMNS,
     build_feature_matrix,
+    build_public_feature_matrix,
     compute_account_age_days,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_MODEL_PATH = PROJECT_ROOT / "models" / "best_model.joblib"
+DEFAULT_PUBLIC_MODEL_PATH = PROJECT_ROOT / "models" / "public_api_model.joblib"
 DEFAULT_METADATA_PATH = PROJECT_ROOT / "models" / "model_metadata.json"
 
 RISK_LOW_THRESHOLD = 0.30
@@ -66,6 +69,25 @@ def load_model_bundle(
     if not model_path.exists():
         raise FileNotFoundError(
             f"Trained model not found at {model_path}. Run `python -m src.train` first."
+        )
+    if not metadata_path.exists():
+        raise FileNotFoundError(
+            f"Model metadata not found at {metadata_path}. Run `python -m src.train` first."
+        )
+
+    pipeline = joblib.load(model_path)
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    return ModelBundle(pipeline=pipeline, metadata=metadata)
+
+
+def load_public_model_bundle(
+    model_path: Path = DEFAULT_PUBLIC_MODEL_PATH,
+    metadata_path: Path = DEFAULT_METADATA_PATH,
+) -> ModelBundle:
+    """Load the universal 3-count (Public API) pipeline and metadata JSON."""
+    if not model_path.exists():
+        raise FileNotFoundError(
+            f"Public API model not found at {model_path}. Run `python -m src.train` first."
         )
     if not metadata_path.exists():
         raise FileNotFoundError(
@@ -213,6 +235,101 @@ def predict_single(
 
     explanations = explain_profile(bundle, raw_input, fake_prob)
     advisory_notes = _build_advisory_notes(raw_input, derived, account_age_days)
+
+    return ProfilePrediction(
+        label=label,
+        risk_band=risk_band,
+        fake_probability=fake_prob,
+        genuine_probability=genuine_prob,
+        confidence=confidence,
+        input_values=raw_input,
+        derived_metrics=derived,
+        explanations=explanations,
+        advisory_notes=advisory_notes,
+    )
+
+
+def explain_public_profile(
+    bundle: ModelBundle,
+    raw_input: dict[str, float],
+    base_fake_prob: float,
+) -> list[dict[str, Any]]:
+    """Counterfactual impact analysis for the universal 3-count Public API model."""
+    ref_stats = bundle.metadata.get("feature_reference_stats", {})
+    rows: list[dict[str, Any]] = []
+
+    for col in PUBLIC_RAW_COLUMNS:
+        stats = ref_stats.get(col, {})
+        genuine_median = float(stats.get("genuine_median", 0.0))
+        fake_median = float(stats.get("fake_median", 0.0))
+        current_value = float(raw_input[col])
+
+        perturbed = dict(raw_input)
+        perturbed[col] = genuine_median
+        perturbed_df = build_public_feature_matrix(pd.DataFrame([perturbed]))
+        perturbed_fake_prob = float(_predict_fake_proba(bundle, perturbed_df)[0])
+        risk_contribution = (base_fake_prob - perturbed_fake_prob) * 100.0
+
+        if risk_contribution >= 1.5:
+            direction = "Raises fake risk"
+        elif risk_contribution <= -1.5:
+            direction = "Supports genuine"
+        else:
+            direction = "Neutral"
+
+        rows.append(
+            {
+                "feature": col,
+                "label": FEATURE_LABELS.get(col, col),
+                "value": current_value,
+                "genuine_median": genuine_median,
+                "fake_median": fake_median,
+                "impact_pp": round(risk_contribution, 2),
+                "direction": direction,
+            }
+        )
+
+    rows.sort(key=lambda item: abs(item["impact_pp"]), reverse=True)
+    return rows
+
+
+def predict_public_single(
+    bundle: ModelBundle,
+    *,
+    statuses_count: float,
+    followers_count: float,
+    friends_count: float,
+    account_age_days: float | None = None,
+) -> ProfilePrediction:
+    """Score a profile using only the 3 universal public counts (no likes/listed penalty)."""
+    raw_input = {
+        "statuses_count": max(0.0, float(statuses_count)),
+        "followers_count": max(0.0, float(followers_count)),
+        "friends_count": max(0.0, float(friends_count)),
+    }
+
+    features_df = build_public_feature_matrix(pd.DataFrame([raw_input]))
+    fake_prob = float(_predict_fake_proba(bundle, features_df)[0])
+    genuine_prob = 1.0 - fake_prob
+    label = "Fake" if fake_prob >= 0.5 else "Genuine"
+    risk_band = risk_band_from_probability(fake_prob)
+    confidence = max(fake_prob, genuine_prob)
+
+    derived = {
+        col: float(features_df.iloc[0][col])
+        for col in features_df.columns
+        if col not in PUBLIC_RAW_COLUMNS
+    }
+    if account_age_days is not None and account_age_days > 0:
+        derived["posts_per_day"] = raw_input["statuses_count"] / account_age_days
+        derived["followers_per_day"] = raw_input["followers_count"] / account_age_days
+
+    explanations = explain_public_profile(bundle, raw_input, fake_prob)
+    advisory_notes = _build_advisory_notes(
+        {**raw_input, "favourites_count": -1.0},  # skip zero-likes heuristic when unavailable
+        derived,
+        account_age_days,
+    )
 
     return ProfilePrediction(
         label=label,

@@ -50,8 +50,10 @@ from sklearn.preprocessing import FunctionTransformer, OrdinalEncoder, StandardS
 from src.features import (
     FEATURE_LABELS,
     MODEL_FEATURE_COLUMNS,
+    PUBLIC_MODEL_COLUMNS,
     RAW_FEATURE_COLUMNS,
     build_feature_matrix,
+    build_public_feature_matrix,
     load_labeled_dataset,
     log1p_clip,
 )
@@ -61,6 +63,7 @@ DATA_DIR = PROJECT_ROOT / "data"
 MODELS_DIR = PROJECT_ROOT / "models"
 RESULTS_DIR = PROJECT_ROOT / "results"
 MODEL_PATH = MODELS_DIR / "best_model.joblib"
+PUBLIC_MODEL_PATH = MODELS_DIR / "public_api_model.joblib"
 METADATA_PATH = MODELS_DIR / "model_metadata.json"
 
 RANDOM_STATE = 42
@@ -506,9 +509,44 @@ def train_and_save() -> dict[str, Any]:
     # Reference distribution stats for real-time explanation cards
     ref_stats = compute_reference_stats(X_train, y_train)
 
+    # Also train the universal 3-count Public API model (for Bluesky, Mastodon,
+    # Instagram/TikTok headers, and X basic metrics without likes-given penalty).
+    public_feature_df = build_public_feature_matrix(raw_df)
+    Xp_train = public_feature_df.iloc[train_idx].reset_index(drop=True)
+    Xp_test = public_feature_df.iloc[test_idx].reset_index(drop=True)
+    public_pipeline = Pipeline(
+        steps=[
+            (
+                "model",
+                RandomForestClassifier(
+                    n_estimators=250,
+                    min_samples_leaf=2,
+                    random_state=RANDOM_STATE,
+                    n_jobs=-1,
+                ),
+            )
+        ]
+    )
+    public_cv = cross_validate(
+        public_pipeline,
+        Xp_train,
+        y_train,
+        cv=cv,
+        scoring=["accuracy", "f1_macro", "roc_auc"],
+        n_jobs=-1,
+    )
+    public_pipeline.fit(Xp_train, y_train)
+    public_pred = public_pipeline.predict(Xp_test)
+    public_prob_genuine = public_pipeline.predict_proba(Xp_test)[:, 1]
+    public_test_metrics = _evaluate_binary(y_test, public_pred, public_prob_genuine)
+    public_en_bal_acc = float(
+        balanced_accuracy_score(y_test[en_test_mask], public_pred[en_test_mask])
+    )
+
     # Persist artifacts
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
     joblib.dump(best_pipeline, MODEL_PATH)
+    joblib.dump(public_pipeline, PUBLIC_MODEL_PATH)
 
     metadata: dict[str, Any] = {
         "project": "Fake Profile Detection Using ML",
@@ -551,6 +589,17 @@ def train_and_save() -> dict[str, Any]:
         "permutation_importance": importance_rows,
         "language_bias_audit": bias_audit,
         "feature_reference_stats": ref_stats,
+        "public_api_model": {
+            "algorithm": "Random Forest",
+            "features": list(PUBLIC_MODEL_COLUMNS),
+            "cv_accuracy_mean": round(float(public_cv["test_accuracy"].mean()), 4),
+            "cv_f1_mean": round(float(public_cv["test_f1_macro"].mean()), 4),
+            "cv_roc_auc_mean": round(float(public_cv["test_roc_auc"].mean()), 4),
+            "test_accuracy": round(public_test_metrics["accuracy"], 4),
+            "test_roc_auc": round(public_test_metrics["roc_auc"], 4),
+            "test_brier_score": round(public_test_metrics["brier_score"], 5),
+            "english_balanced_accuracy": round(public_en_bal_acc, 4),
+        },
     }
     METADATA_PATH.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
 
@@ -585,8 +634,14 @@ def train_and_save() -> dict[str, Any]:
     )
     print("\nClassification report (test set):\n")
     print(classification_report(y_test, best_pred, target_names=["Fake", "Genuine"]))
-    print(f"\nSaved model to:    {MODEL_PATH}")
-    print(f"Saved metadata to: {METADATA_PATH}")
+    print(f"\nSaved model to:        {MODEL_PATH}")
+    print(f"Saved public model to: {PUBLIC_MODEL_PATH}")
+    print(
+        f"Public-API 6-feature -> CV F1: {metadata['public_api_model']['cv_f1_mean']:.4f} | "
+        f"Test Acc: {metadata['public_api_model']['test_accuracy']:.4f} | "
+        f"EN-only BalAcc: {metadata['public_api_model']['english_balanced_accuracy']:.4f}"
+    )
+    print(f"Saved metadata to:     {METADATA_PATH}")
     print(f"Saved plots to:    {RESULTS_DIR}")
     return metadata
 

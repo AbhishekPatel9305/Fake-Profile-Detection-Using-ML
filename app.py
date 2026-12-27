@@ -1,9 +1,11 @@
 """Fake Profile Detection — Streamlit Web Application.
 
-Provides three workflows:
-1. Check profile  — interactive single-account risk scoring & explanation
-2. Bulk CSV scan  — batch moderation scoring with filtering & CSV export
-3. Model insights — benchmark comparison, ROC/importance charts & bias audit
+Four real-world workflows:
+1. Paste link     — live fetch via official public APIs (Bluesky, Mastodon, GitHub,
+                    optional X API v2 token) + honest 5-second fallback for walled platforms
+2. Check manually — Quick 3-count check (Instagram/TikTok/universal) or Full 5-count check
+3. Bulk CSV scan  — batch moderation scoring with filtering & CSV export
+4. Model insights — benchmark comparison, ROC/importance charts & language bias audit
 """
 
 from __future__ import annotations
@@ -14,15 +16,31 @@ import pandas as pd
 import streamlit as st
 
 from src.features import RAW_FEATURE_COLUMNS, validate_required_columns
+from src.fetcher import (
+    FetchedProfile,
+    evaluate_github_trust_signals,
+    fetch_profile_from_url,
+    parse_profile_url,
+)
 from src.predict import (
     ModelBundle,
+    ProfilePrediction,
     load_model_bundle,
+    load_public_model_bundle,
     predict_batch,
+    predict_public_single,
     predict_single,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 RESULTS_DIR = PROJECT_ROOT / "results"
+
+SAMPLE_URLS: dict[str, str] = {
+    "Bluesky (live)": "https://bsky.app/profile/bsky.app",
+    "Mastodon (live)": "https://mastodon.social/@Gargron",
+    "GitHub (live)": "https://github.com/torvalds",
+    "Instagram (fallback)": "https://www.instagram.com/instagram/",
+}
 
 SAMPLE_PROFILES: dict[str, dict[str, int]] = {
     "Genuine active user": {
@@ -83,8 +101,14 @@ RISK_BADGE_MAP: dict[str, tuple[str, str]] = {
 
 @st.cache_resource
 def get_model_bundle() -> ModelBundle:
-    """Load and cache the trained model pipeline and metadata."""
+    """Load and cache the full 10-feature model pipeline and metadata."""
     return load_model_bundle()
+
+
+@st.cache_resource
+def get_public_model_bundle() -> ModelBundle:
+    """Load and cache the universal 6-feature Public API model pipeline."""
+    return load_public_model_bundle()
 
 
 def init_state() -> None:
@@ -94,14 +118,22 @@ def init_state() -> None:
         state_key = f"input_{key}"
         if state_key not in st.session_state:
             st.session_state[state_key] = val
+    st.session_state.setdefault("profile_url_input", "")
+    st.session_state.setdefault("last_fetched_profile", None)
+    st.session_state.setdefault("x_bearer_input", "")
 
 
 def apply_sample_profile(profile_name: str) -> None:
-    """Populate the single-profile form fields from a preset."""
+    """Populate the manual form fields from a preset."""
     preset = SAMPLE_PROFILES[profile_name]
     for key, val in preset.items():
         st.session_state[f"input_{key}"] = val
-    st.session_state["last_prediction_submitted"] = True
+
+
+def apply_sample_url(url: str) -> None:
+    """Populate the link input and mark for immediate fetch."""
+    st.session_state["profile_url_input"] = url
+    st.session_state["trigger_url_fetch"] = True
 
 
 def render_risk_gauge(fake_prob_pct: float, risk_band: str) -> None:
@@ -147,98 +179,12 @@ def render_risk_gauge(fake_prob_pct: float, risk_band: str) -> None:
     )
 
 
-def render_single_checker(bundle: ModelBundle) -> None:
-    """Single-account interactive check with counterfactual explanation."""
-    st.subheader("Check a single profile")
-    st.caption(
-        "Enter public account counts from any social platform (X/Twitter, Instagram, etc.). "
-        "No login, scraping, or personal data required."
-    )
-
-    with st.container(horizontal=True):
-        st.caption("Quick presets:")
-        for preset_name in SAMPLE_PROFILES:
-            st.button(
-                preset_name,
-                key=f"preset_{preset_name}",
-                on_click=apply_sample_profile,
-                args=(preset_name,),
-            )
-
-    with st.form("single_profile_form", border=True):
-        col1, col2, col3 = st.columns(3)
-        with col1:
-            statuses_count = st.number_input(
-                "Total posts / tweets",
-                min_value=0,
-                max_value=50_000_000,
-                step=10,
-                key="input_statuses_count",
-                help="Total number of public posts or tweets published by the account.",
-            )
-            favourites_count = st.number_input(
-                "Likes / favourites given",
-                min_value=0,
-                max_value=50_000_000,
-                step=10,
-                key="input_favourites_count",
-                help="Total posts the account has liked or favourited.",
-            )
-        with col2:
-            followers_count = st.number_input(
-                "Followers",
-                min_value=0,
-                max_value=500_000_000,
-                step=10,
-                key="input_followers_count",
-                help="Number of accounts following this profile.",
-            )
-            listed_count = st.number_input(
-                "Listed count",
-                min_value=0,
-                max_value=10_000_000,
-                step=1,
-                key="input_listed_count",
-                help="Times added to public lists (leave 0 if unavailable on the platform).",
-            )
-        with col3:
-            friends_count = st.number_input(
-                "Following",
-                min_value=0,
-                max_value=50_000_000,
-                step=10,
-                key="input_friends_count",
-                help="Number of accounts this profile follows.",
-            )
-            account_age_days = st.number_input(
-                "Account age in days (optional)",
-                min_value=0,
-                max_value=10_000,
-                step=30,
-                key="input_account_age_days",
-                help="Used only for advisory activity-rate context (posts/day); not fed into the ML model.",
-            )
-
-        submitted = st.form_submit_button(
-            "Analyze profile",
-            type="primary",
-            icon=":material/search:",
-            width="stretch",
-        )
-
-    if submitted:
-        st.session_state["last_prediction_submitted"] = True
-
-    prediction = predict_single(
-        bundle,
-        statuses_count=statuses_count,
-        followers_count=followers_count,
-        friends_count=friends_count,
-        favourites_count=favourites_count,
-        listed_count=listed_count,
-        account_age_days=float(account_age_days) if account_age_days > 0 else None,
-    )
-
+def render_prediction_results(
+    prediction: ProfilePrediction,
+    model_caption: str,
+    chart_key: str,
+) -> None:
+    """Shared verdict card, counterfactual explanation chart, and ratio summary."""
     badge_color, badge_icon = RISK_BADGE_MAP[prediction.risk_band]
     fake_pct = prediction.fake_probability * 100.0
     genuine_pct = prediction.genuine_probability * 100.0
@@ -258,13 +204,8 @@ def render_single_checker(bundle: ModelBundle) -> None:
             m1.metric("Fake risk", f"{fake_pct:.1f}%")
             m2.metric("Genuine likelihood", f"{genuine_pct:.1f}%")
             m3.metric("Model confidence", f"{prediction.confidence * 100:.1f}%")
+            st.caption(model_caption)
 
-            st.caption(
-                f"Scored by **{bundle.metadata['best_model']}** using 10 language-agnostic "
-                "behavioral signals (counts + engineered ratios)."
-            )
-
-    # Explanation chart & comparison table
     exp_df = pd.DataFrame(prediction.explanations)
     chart_df = exp_df[["label", "impact_pp"]].iloc[::-1].reset_index(drop=True)
 
@@ -274,7 +215,7 @@ def render_single_checker(bundle: ModelBundle) -> None:
             st.markdown("#### Why the model produced this score")
             st.caption(
                 "Counterfactual impact (percentage points): positive values push fake risk **up** "
-                "compared to replacing that field with a typical genuine account median; negative values support **genuine**."
+                "vs replacing that field with a typical genuine median; negative values support **genuine**."
             )
             st.echarts_chart(
                 {
@@ -292,7 +233,8 @@ def render_single_checker(bundle: ModelBundle) -> None:
                         }
                     ],
                 },
-                height=250,
+                height=max(200, 55 * len(chart_df)),
+                key=chart_key,
                 alt="Horizontal bar chart of counterfactual feature impact on fake profile risk score",
             )
 
@@ -301,9 +243,17 @@ def render_single_checker(bundle: ModelBundle) -> None:
             st.markdown("#### Derived behavioral ratios")
             r1, r2 = st.columns(2)
             r1.metric("Followers / Following", f"{prediction.derived_metrics['followers_to_friends_ratio']:.2f}")
-            r2.metric("Likes / Posts", f"{prediction.derived_metrics['favourites_to_statuses_ratio']:.2f}")
+            if "favourites_to_statuses_ratio" in prediction.derived_metrics:
+                r2.metric("Likes / Posts", f"{prediction.derived_metrics['favourites_to_statuses_ratio']:.2f}")
+            else:
+                r2.metric("Posts / follower", f"{prediction.derived_metrics['statuses_per_follower']:.2f}")
+
             r3, r4 = st.columns(2)
-            r3.metric("Network balance", f"{prediction.derived_metrics['network_balance']:+.2f}", help="Ranges from -1 (follows many, few followers) to +1 (many followers, few following).")
+            r3.metric(
+                "Network balance",
+                f"{prediction.derived_metrics['network_balance']:+.2f}",
+                help="Ranges from -1 (follows many, few followers) to +1 (many followers, few following).",
+            )
             if "posts_per_day" in prediction.derived_metrics:
                 r4.metric("Posts / day (context)", f"{prediction.derived_metrics['posts_per_day']:.2f}")
             else:
@@ -330,6 +280,315 @@ def render_single_checker(bundle: ModelBundle) -> None:
             width="stretch",
             alt="Comparison of the checked profile against genuine and fake training medians",
         )
+
+
+def _get_x_bearer_token() -> str | None:
+    """Read optional X API v2 bearer token from UI input or st.secrets."""
+    ui_token = st.session_state.get("x_bearer_input", "").strip()
+    if ui_token:
+        return ui_token
+    try:
+        secret_token = st.secrets.get("X_BEARER_TOKEN", "")
+        return str(secret_token).strip() or None
+    except Exception:
+        return None
+
+
+def render_profile_card(profile: FetchedProfile) -> None:
+    """Display fetched real-world profile metadata."""
+    with st.container(border=True):
+        c_avatar, c_info = st.columns([0.22, 0.78], vertical_alignment="center")
+        with c_avatar:
+            if profile.avatar_url:
+                st.image(profile.avatar_url, width=96, alt=f"Avatar for {profile.handle}")
+            else:
+                st.markdown("### :material/account_circle:")
+        with c_info:
+            title_line = f"### {profile.display_name or profile.handle}"
+            st.markdown(title_line)
+            badges_row = st.container(horizontal=True)
+            with badges_row:
+                st.badge(profile.parsed.platform_label, icon=":material/public:", color="blue")
+                st.caption(f"{profile.handle} · Source: {profile.source_api}")
+                if profile.is_verified:
+                    st.badge("Verified", icon=":material/verified:", color="green")
+                if profile.is_declared_bot:
+                    st.badge("Self-declared bot", icon=":material/smart_toy:", color="orange")
+            if profile.bio:
+                st.markdown(profile.bio)
+            meta_parts: list[str] = []
+            if profile.account_age_days:
+                meta_parts.append(f"Account age: **{int(profile.account_age_days):,} days** (~{profile.account_age_days / 365:.1f} yrs)")
+            if profile.extra.get("location"):
+                meta_parts.append(f"Location: {profile.extra['location']}")
+            if profile.extra.get("company"):
+                meta_parts.append(f"Company: {profile.extra['company']}")
+            if meta_parts:
+                st.caption(" · ".join(meta_parts))
+
+        m1, m2, m3, m4 = st.columns(4)
+        posts_label = "Public repos" if profile.parsed.platform == "github" else "Posts"
+        m1.metric(posts_label, f"{profile.statuses_count or 0:,}")
+        m2.metric("Followers", f"{profile.followers_count or 0:,}")
+        m3.metric("Following", f"{profile.friends_count or 0:,}")
+        if profile.account_age_days and profile.account_age_days > 0:
+            rate = (profile.statuses_count or 0) / profile.account_age_days
+            rate_label = "Repos / year" if profile.parsed.platform == "github" else "Posts / day"
+            rate_val = rate * 365 if profile.parsed.platform == "github" else rate
+            m4.metric(rate_label, f"{rate_val:.2f}")
+        elif profile.listed_count is not None:
+            m4.metric("Listed", f"{profile.listed_count:,}")
+        else:
+            m4.metric("Age", "N/A")
+
+
+def render_link_analyzer(full_bundle: ModelBundle, public_bundle: ModelBundle) -> None:
+    """Paste any social media profile URL for live official-API fetch or guided fallback."""
+    st.subheader("Analyze a profile from its link")
+    st.caption(
+        "Paste a public profile link or handle. Live automatic fetching uses **official public APIs only** "
+        "(no scraping, no login-wall or CAPTCHA bypass)."
+    )
+
+    with st.container(horizontal=True):
+        st.caption("Live support:")
+        st.badge("Bluesky (Free Live API)", icon=":material/bolt:", color="green")
+        st.badge("Mastodon / Fediverse (Free Live API)", icon=":material/bolt:", color="green")
+        st.badge("GitHub (Free Live API)", icon=":material/bolt:", color="green")
+        st.badge("X / Twitter (Optional Token or 5s Check)", icon=":material/key:", color="orange")
+        st.badge("Instagram · TikTok · LinkedIn (5s Check)", icon=":material/edit:", color="gray")
+
+    with st.container(horizontal=True):
+        st.caption("Try an example:")
+        for label, sample_url in SAMPLE_URLS.items():
+            st.button(
+                label,
+                key=f"sample_url_{label}",
+                on_click=apply_sample_url,
+                args=(sample_url,),
+            )
+
+    with st.form("url_fetch_form", border=True):
+        c_url, c_btn = st.columns([3.4, 1.0], vertical_alignment="bottom")
+        with c_url:
+            raw_url = st.text_input(
+                "Profile URL or handle",
+                key="profile_url_input",
+                placeholder="https://bsky.app/profile/bsky.app  or  https://mastodon.social/@Gargron",
+            )
+        with c_btn:
+            fetch_clicked = st.form_submit_button(
+                "Analyze link",
+                type="primary",
+                icon=":material/link:",
+                width="stretch",
+            )
+
+    with st.expander("Optional: official X (Twitter) API v2 Bearer Token"):
+        st.text_input(
+            "X API v2 Bearer Token",
+            type="password",
+            key="x_bearer_input",
+            help="Used only in memory for this session to call api.twitter.com/2/users/by/username. Never stored or logged.",
+        )
+
+    auto_fetch = st.session_state.pop("trigger_url_fetch", False)
+    if fetch_clicked or auto_fetch:
+        target = raw_url.strip()
+        if not target:
+            st.warning("Paste a profile link or handle first.", title="Empty input")
+        else:
+            with st.spinner("Contacting official public API..."):
+                fetched = fetch_profile_from_url(target, x_bearer_token=_get_x_bearer_token())
+            st.session_state["last_fetched_profile"] = fetched
+
+    profile: FetchedProfile | None = st.session_state.get("last_fetched_profile")
+    if profile is None:
+        return
+
+    if profile.status == "ok":
+        render_profile_card(profile)
+
+        if profile.parsed.platform == "github":
+            st.info(
+                "GitHub developer accounts have very different activity patterns than social media feeds, "
+                "so we show transparent account trust checks rather than forcing a Twitter-trained ML score.",
+                title="GitHub trust signals (non-Twitter platform)",
+                icon=":material/code:",
+            )
+            signals_df = pd.DataFrame(evaluate_github_trust_signals(profile))
+            st.dataframe(
+                signals_df.rename(columns={"signal": "Signal", "status": "Assessment", "detail": "Details"}),
+                hide_index=True,
+                width="stretch",
+                alt="Developer account trust signals fetched from GitHub public REST API",
+            )
+            return
+
+        # Bluesky / Mastodon / X with Bearer Token -> unbiased Public-API ML scoring!
+        if profile.parsed.platform == "x" and profile.listed_count is not None:
+            # X API v2 still does not return likes-given count -> use universal 3-count model
+            pred = predict_public_single(
+                public_bundle,
+                statuses_count=profile.statuses_count or 0,
+                followers_count=profile.followers_count or 0,
+                friends_count=profile.friends_count or 0,
+                account_age_days=profile.account_age_days,
+            )
+        else:
+            pred = predict_public_single(
+                public_bundle,
+                statuses_count=profile.statuses_count or 0,
+                followers_count=profile.followers_count or 0,
+                friends_count=profile.friends_count or 0,
+                account_age_days=profile.account_age_days,
+            )
+
+        pm = public_bundle.metadata.get("public_api_model", {})
+        caption = (
+            f"Scored live with the **universal 3-count {pm.get('algorithm', 'Random Forest')} model** "
+            f"(CV Macro F1: {pm.get('cv_f1_mean', 0.992) * 100:.2f}%). Uses only posts, followers, following "
+            "and their ratios — avoiding unfair `likes = 0` penalties on APIs that omit likes-given."
+        )
+        render_prediction_results(pred, caption, chart_key="link_impact_chart")
+        return
+
+    if profile.status == "gated":
+        st.warning(
+            profile.message,
+            title=f"{profile.parsed.platform_label} detected ({profile.handle}) — live API restricted",
+            icon=":material/lock:",
+        )
+        if profile.parsed.canonical_url:
+            st.link_button(
+                f"Open {profile.handle} on {profile.parsed.platform_label} to copy counts",
+                url=profile.parsed.canonical_url,
+                icon=":material/open_in_new:",
+            )
+
+        with st.form("gated_quick_check_form", border=True):
+            st.markdown(f"#### Quick 3-count check for `{profile.handle}`")
+            st.caption("Copy the 3 numbers visible on the profile header — instant score with our universal model.")
+            c1, c2, c3, c4 = st.columns(4)
+            q_posts = c1.number_input("Posts / tweets / videos", min_value=0, value=120, step=10, key="q_posts")
+            q_followers = c2.number_input("Followers", min_value=0, value=250, step=10, key="q_followers")
+            q_following = c3.number_input("Following", min_value=0, value=180, step=10, key="q_following")
+            q_age = c4.number_input("Age in days (optional)", min_value=0, value=0, step=30, key="q_age")
+            q_submit = st.form_submit_button(
+                f"Score {profile.handle}",
+                type="primary",
+                icon=":material/analytics:",
+                width="stretch",
+            )
+
+        if q_submit:
+            pred = predict_public_single(
+                public_bundle,
+                statuses_count=q_posts,
+                followers_count=q_followers,
+                friends_count=q_following,
+                account_age_days=float(q_age) if q_age > 0 else None,
+            )
+            pm = public_bundle.metadata.get("public_api_model", {})
+            render_prediction_results(
+                pred,
+                f"Scored with the **universal 3-count {pm.get('algorithm', 'Random Forest')} model** (no likes/listed penalty).",
+                chart_key="gated_impact_chart",
+            )
+        return
+
+    if profile.status == "not_found":
+        st.error(profile.message, title="Profile not found", icon=":material/person_off:")
+    elif profile.status == "rate_limited":
+        st.warning(profile.message, title="API rate limit", icon=":material/hourglass_empty:")
+    else:
+        st.error(profile.message, title="Could not fetch profile", icon=":material/error:")
+
+
+def render_manual_checker(full_bundle: ModelBundle, public_bundle: ModelBundle) -> None:
+    """Manual single-account check supporting both 3-count (universal) and 5-count (full) modes."""
+    st.subheader("Check a profile manually")
+    st.caption(
+        "Use **Quick 3-count** for Instagram, TikTok, Bluesky, or Mastodon where likes-given isn't public. "
+        "Use **Full 5-count** when you have all X/Twitter-style metrics."
+    )
+
+    mode = st.segmented_control(
+        "Input mode",
+        options=["Full 5-count (X/Twitter)", "Quick 3-count (Instagram / TikTok / Universal)"],
+        default="Full 5-count (X/Twitter)",
+        key="manual_mode",
+    )
+
+    with st.container(horizontal=True):
+        st.caption("Quick presets:")
+        for preset_name in SAMPLE_PROFILES:
+            st.button(
+                preset_name,
+                key=f"preset_{preset_name}",
+                on_click=apply_sample_profile,
+                args=(preset_name,),
+            )
+
+    use_quick = mode == "Quick 3-count (Instagram / TikTok / Universal)"
+
+    with st.form("single_profile_form", border=True):
+        if use_quick:
+            col1, col2, col3, col4 = st.columns(4)
+            statuses_count = col1.number_input("Total posts / videos", min_value=0, max_value=50_000_000, step=10, key="input_statuses_count")
+            followers_count = col2.number_input("Followers", min_value=0, max_value=500_000_000, step=10, key="input_followers_count")
+            friends_count = col3.number_input("Following", min_value=0, max_value=50_000_000, step=10, key="input_friends_count")
+            account_age_days = col4.number_input("Account age (days, optional)", min_value=0, max_value=10_000, step=30, key="input_account_age_days")
+            favourites_count = 0
+            listed_count = 0
+        else:
+            col1, col2, col3 = st.columns(3)
+            with col1:
+                statuses_count = st.number_input("Total posts / tweets", min_value=0, max_value=50_000_000, step=10, key="input_statuses_count")
+                favourites_count = st.number_input("Likes / favourites given", min_value=0, max_value=50_000_000, step=10, key="input_favourites_count")
+            with col2:
+                followers_count = st.number_input("Followers", min_value=0, max_value=500_000_000, step=10, key="input_followers_count")
+                listed_count = st.number_input("Listed count", min_value=0, max_value=10_000_000, step=1, key="input_listed_count")
+            with col3:
+                friends_count = st.number_input("Following", min_value=0, max_value=50_000_000, step=10, key="input_friends_count")
+                account_age_days = st.number_input("Account age in days (optional)", min_value=0, max_value=10_000, step=30, key="input_account_age_days")
+
+        st.form_submit_button(
+            "Analyze profile",
+            type="primary",
+            icon=":material/search:",
+            width="stretch",
+        )
+
+    if use_quick:
+        prediction = predict_public_single(
+            public_bundle,
+            statuses_count=statuses_count,
+            followers_count=followers_count,
+            friends_count=friends_count,
+            account_age_days=float(account_age_days) if account_age_days > 0 else None,
+        )
+        pm = public_bundle.metadata.get("public_api_model", {})
+        caption = (
+            f"Scored by the **universal 3-count {pm.get('algorithm', 'Random Forest')} model** "
+            "(6 language-agnostic features, no likes/listed penalty)."
+        )
+    else:
+        prediction = predict_single(
+            full_bundle,
+            statuses_count=statuses_count,
+            followers_count=followers_count,
+            friends_count=friends_count,
+            favourites_count=favourites_count,
+            listed_count=listed_count,
+            account_age_days=float(account_age_days) if account_age_days > 0 else None,
+        )
+        caption = (
+            f"Scored by **{full_bundle.metadata['best_model']}** using 10 language-agnostic "
+            "behavioral signals (5 counts + 5 engineered ratios)."
+        )
+
+    render_prediction_results(prediction, caption, chart_key="manual_impact_chart")
 
 
 def render_bulk_scanner(bundle: ModelBundle) -> None:
@@ -406,7 +665,6 @@ def render_bulk_scanner(bundle: ModelBundle) -> None:
     k3.metric("High risk (≥65%)", f"{high_risk:,}")
     k4.metric("Average fake risk", f"{avg_risk:.1f}%")
 
-    # Risk band breakdown chart (ECharts)
     band_order = ["Low risk", "Moderate risk", "High risk"]
     band_counts = (
         scored_df["risk_band"]
@@ -507,22 +765,25 @@ def render_model_insights(bundle: ModelBundle) -> None:
     meta = bundle.metadata
     best = meta["best_model"]
     bm = meta["best_model_metrics"]
+    pm = meta.get("public_api_model", {})
     ds = meta["dataset"]
     audit = meta["language_bias_audit"]
 
     st.subheader("Model performance & fairness audit")
     st.caption(
         f"Trained on **{ds['total_samples']:,}** accounts ({ds['genuine_samples']:,} genuine, {ds['fake_samples']:,} fake) "
-        f"using 5-fold stratified cross-validation with zero preprocessing leakage. Active model: **{best}**."
+        f"using 5-fold stratified cross-validation with zero preprocessing leakage. Full model: **{best}**."
     )
 
     k1, k2, k3, k4 = st.columns(4)
-    k1.metric("CV macro F1", f"{bm['cv_f1_mean'] * 100:.2f}%", delta=f"±{bm['cv_f1_std'] * 100:.2f}% (5-fold)", delta_color="off")
-    k2.metric("CV ROC-AUC", f"{bm['cv_roc_auc_mean']:.4f}", delta=f"±{bm['cv_roc_auc_std']:.4f}", delta_color="off")
-    k3.metric("Test accuracy", f"{bm['accuracy'] * 100:.2f}%", delta=f"n = {ds['test_samples']} held-out", delta_color="off")
-    k4.metric("English-only bal. acc", f"{bm['english_balanced_accuracy'] * 100:.2f}%", delta="No lang shortcut", delta_color="off")
+    k1.metric("Full CV macro F1", f"{bm['cv_f1_mean'] * 100:.2f}%", delta=f"±{bm['cv_f1_std'] * 100:.2f}% (5-fold)", delta_color="off")
+    k2.metric("Full CV ROC-AUC", f"{bm['cv_roc_auc_mean']:.4f}", delta=f"±{bm['cv_roc_auc_std']:.4f}", delta_color="off")
+    k3.metric("EN-only bal. acc", f"{bm['english_balanced_accuracy'] * 100:.2f}%", delta="No lang shortcut", delta_color="off")
+    if pm:
+        k4.metric("Public-API CV F1", f"{pm['cv_f1_mean'] * 100:.2f}%", delta="3-count live model", delta_color="off")
+    else:
+        k4.metric("Test accuracy", f"{bm['accuracy'] * 100:.2f}%", delta=f"n = {ds['test_samples']}", delta_color="off")
 
-    # Language bias audit card
     st.warning(
         f"In the raw dataset (`E13` + `INT`), **{audit['genuine_italian_share'] * 100:.1f}%** of genuine accounts "
         f"are Italian (`it`), while **{audit['fake_english_share'] * 100:.1f}%** of fake accounts are English (`en`). "
@@ -534,7 +795,6 @@ def render_model_insights(bundle: ModelBundle) -> None:
         icon=":material/balance:",
     )
 
-    # Model benchmark comparison
     comp_df = pd.DataFrame(meta["model_comparison"])
     chart_comp = comp_df[["model", "cv_f1_mean", "test_roc_auc", "english_balanced_accuracy"]].copy()
     chart_comp["cv_f1_pct"] = (chart_comp["cv_f1_mean"] * 100).round(2)
@@ -623,12 +883,14 @@ def render_model_insights(bundle: ModelBundle) -> None:
         with c_img2:
             st.image(str(lc_path), caption=f"{best} learning curve (5-fold CV)", alt="Learning curve showing training and cross-validation macro F1 versus dataset size")
 
-    with st.expander("Dataset notes & known limitations"):
+    with st.expander("Dataset notes, live API policy & known limitations"):
         st.markdown(
             """
             - **Source:** Classic MIB Twitter dataset — `users.csv` (`E13`, 1,481 genuine accounts) and `fusers.csv` (`INT`, 1,337 fake accounts), snapshotted in February 2015.
-            - **Bug fixed from original notebook:** An earlier Colab script concatenated `[genuine, fake]` but constructed labels as `[0]*len(fake) + [1]*len(genuine)`, mislabeling ~144 genuine profiles and reporting ~94.3% accuracy. Aligning labels explicitly (`1=Genuine, 0=Fake`) corrected the pipeline.
-            - **Real-world caveat:** High benchmark scores (~99.5%+) reflect how distinct 2015-era `INT` bots are from `E13` human accounts. Modern coordinated bots imitate human posting ratios more closely, so treat this score as a **risk triage signal**, not definitive proof.
+            - **Two-model design:** Full 10-feature model handles X/Twitter exports with likes & listed counts; universal 6-feature model handles public APIs (Bluesky, Mastodon) and Instagram/TikTok headers without unfair `likes = 0` penalties.
+            - **Official APIs only:** Live fetching uses public official APIs (`bsky.app`, Mastodon instances, GitHub, optional X API v2 token). We intentionally do **not** scrape login-walled platforms or bypass anti-bot protections.
+            - **Bug fixed from original notebook:** An earlier Colab script concatenated `[genuine, fake]` with labels `[0]*len(fake) + [1]*len(genuine)`, mislabeling ~144 genuine profiles and reporting ~94.3% accuracy.
+            - **Real-world caveat:** Treat model output as a **probabilistic risk triage signal**, not definitive proof — modern coordinated bots mimic human ratios more closely than 2015-era bots.
             """
         )
 
@@ -644,46 +906,50 @@ init_state()
 
 with st.sidebar:
     st.markdown("### :material/shield: Fake Profile Detector")
-    st.caption("Language-agnostic behavioral ML scanner for social media account authenticity.")
+    st.caption("Paste a profile link, scan manually, or upload a bulk CSV to estimate authenticity risk.")
     st.divider()
     try:
         _meta_preview = get_model_bundle().metadata
-        st.markdown(f"**Active model:** `{_meta_preview['best_model']}`")
-        st.markdown(f"**CV macro F1:** `{_meta_preview['best_model_metrics']['cv_f1_mean'] * 100:.2f}%`")
+        st.markdown(f"**Full model:** `{_meta_preview['best_model']}` (`{_meta_preview['best_model_metrics']['cv_f1_mean'] * 100:.2f}%` F1)")
+        if "public_api_model" in _meta_preview:
+            st.markdown(f"**Live API model:** `3-count RF` (`{_meta_preview['public_api_model']['cv_f1_mean'] * 100:.2f}%` F1)")
         st.markdown(f"**Training data:** `{_meta_preview['dataset']['total_samples']:,}` profiles")
     except FileNotFoundError:
-        st.error("Model artifact missing. Run `python -m src.train`.")
+        st.error("Model artifacts missing. Run `python -m src.train`.")
     st.divider()
-    st.markdown("**Real-world scope**")
+    st.markdown("**Real-world API policy**")
     st.caption(
-        "Scores are probabilistic risk estimates derived from public profile counts and behavioral ratios — "
-        "no language, location, or private data is used."
+        "Uses official public APIs only (Bluesky, Mastodon, GitHub, optional X Bearer Token). "
+        "Zero illegal scraping or login-wall bypasses."
     )
 
 st.title("Fake profile detector")
 st.caption(
-    "Analyze social media accounts using behavioral ratios and machine learning — single checks, "
-    "bulk CSV moderation, and a transparent fairness audit."
+    "Paste a social media profile link for live analysis, run a manual or bulk CSV check, "
+    "and inspect the fairness audit behind the model."
 )
 
 try:
     model_bundle = get_model_bundle()
+    public_model_bundle = get_public_model_bundle()
 except FileNotFoundError as err:
-    st.error(str(err), title="Model not trained yet")
+    st.error(str(err), title="Models not trained yet")
     st.stop()
 
 selected_view = st.segmented_control(
     "Workspace view",
-    options=["Check profile", "Bulk CSV scan", "Model insights"],
-    default="Check profile",
+    options=["Paste link", "Check manually", "Bulk CSV scan", "Model insights"],
+    default="Paste link",
     key="active_view",
     bind="query-params",
     label_visibility="collapsed",
 )
 
-if selected_view == "Bulk CSV scan":
+if selected_view == "Check manually":
+    render_manual_checker(model_bundle, public_model_bundle)
+elif selected_view == "Bulk CSV scan":
     render_bulk_scanner(model_bundle)
 elif selected_view == "Model insights":
     render_model_insights(model_bundle)
 else:
-    render_single_checker(model_bundle)
+    render_link_analyzer(model_bundle, public_model_bundle)

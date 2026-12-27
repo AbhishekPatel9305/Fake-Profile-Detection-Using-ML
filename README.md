@@ -4,7 +4,13 @@ A clean, production-structured machine learning project and interactive **Stream
 
 ## What makes this real-world usable
 
-- **Single profile checker:** Enter public counts (posts, followers, following, likes, listed count, optional account age) and get a risk score gauge, risk tier (`Low` / `Moderate` / `High`), and counterfactual explanation showing *which* signals pushed the score up or down relative to typical genuine profiles.
+- **Paste a profile link (live official APIs):** Paste a public link or handle to analyze it directly:
+  - **Bluesky** (`bsky.app/profile/...`) — free live public API fetch + ML risk score
+  - **Mastodon / Fediverse** (`mastodon.social/@...`, `@user@instance`) — free live public API fetch + ML risk score (with SSRF host guard)
+  - **GitHub** (`github.com/...`) — free live public API fetch + developer trust checks
+  - **X / Twitter** (`x.com/...`) — optional official API v2 Bearer Token (`X_BEARER_TOKEN` in `st.secrets` or UI), or instant 5-second manual fallback
+  - **Instagram / TikTok / LinkedIn / Facebook** — transparent API/login-wall notice (zero illegal scraping or CAPTCHA bypass) + clickable link + instant 3-count quick check
+- **Check manually (two models):** Choose **Full 5-count** (X/Twitter-style counts) or **Quick 3-count** (posts, followers, following only — prevents unfair `likes = 0` penalties on platforms that omit likes-given). Includes risk gauge, counterfactual explanations (`Δ P(Fake)` in percentage points vs genuine median), derived ratios, and advisory context notes.
 - **Bulk CSV scan:** Upload any CSV with the 5 required columns, preview risk distribution, filter by tier, and download the scored report (`fake_profile_scan_results.csv`). Includes a one-click sample CSV template and demo batch.
 - **Model insights & fairness audit:** Interactive comparison of 5 ML pipelines, permutation feature importance, confusion matrix, learning curve, and a quantitative audit explaining why the `lang` column was removed.
 
@@ -59,6 +65,7 @@ Dataset: **2,818 profiles** (`1,481` genuine `E13`, `1,337` fake `INT`; 80:20 st
 | Extra Trees | 0.9933 | 0.9933 | 0.9998 | 0.9929 | 0.9999 | 0.00881 | 0.9846 |
 | Gradient Boosting | 0.9933 | 0.9933 | 0.9989 | 0.9947 | 0.9999 | 0.00514 | 0.9846 |
 | Logistic Regression | 0.9862 | 0.9862 | 0.9968 | 0.9858 | 0.9995 | 0.01111 | 0.9846 |
+| *Universal 3-count RF (`public_api_model.joblib`)* | *0.9933* | *0.9933* | *0.9997* | *0.9911* | *0.9979* | *0.00714* | *0.9828* |
 
 Held-out test confusion matrix (`Random Forest`, `n = 564`): `266 TN`, `2 FP`, `3 FN`, `293 TP` (Fake recall `99.3%`, Genuine recall `99.0%`).
 
@@ -82,15 +89,17 @@ Fake-Profile-Detection-Using-ML/
 │   ├── users.csv              # Genuine profiles (MIB Twitter E13)
 │   └── fusers.csv             # Fake profiles (MIB Twitter INT)
 ├── models/
-│   ├── best_model.joblib      # Persisted scikit-learn pipeline
+│   ├── best_model.joblib      # Full 10-feature pipeline
+│   ├── public_api_model.joblib # Universal 6-feature pipeline (3 public counts)
 │   └── model_metadata.json    # Benchmark metrics, ROC curves, stats & bias audit
 ├── notebooks/
 │   └── exploration.ipynb      # Original exploration notebook
 ├── results/                   # Generated evaluation charts
 ├── src/
 │   ├── features.py            # Shared loading, validation & feature engineering
+│   ├── fetcher.py             # Official-API URL parser, SSRF guard & live fetcher
 │   ├── train.py               # Reproducible training, benchmarking & bias audit
-│   └── predict.py             # Reusable inference & counterfactual explanations
+│   └── predict.py             # Reusable single/batch inference & explanations
 ├── tests/
 │   └── test_pipeline.py       # pytest suite + headless Streamlit AppTest
 ├── LICENSE                    # MIT License

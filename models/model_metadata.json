@@ -1,6 +1,6 @@
 {
   "project": "Fake Profile Detection Using ML",
-  "trained_at_utc": "2026-12-27T15:40:03.215533+00:00",
+  "trained_at_utc": "2026-12-27T15:49:12.890147+00:00",
   "sklearn_version": "1.10.0",
   "random_state": 42,
   "dataset": {
@@ -906,5 +906,23 @@
       "fake_q75": -0.891,
       "fake_p90": -0.866
     }
+  },
+  "public_api_model": {
+    "algorithm": "Random Forest",
+    "features": [
+      "statuses_count",
+      "followers_count",
+      "friends_count",
+      "followers_to_friends_ratio",
+      "statuses_per_follower",
+      "network_balance"
+    ],
+    "cv_accuracy_mean": 0.9933,
+    "cv_f1_mean": 0.9933,
+    "cv_roc_auc_mean": 0.9997,
+    "test_accuracy": 0.9911,
+    "test_roc_auc": 0.9979,
+    "test_brier_score": 0.00714,
+    "english_balanced_accuracy": 0.9828
   }
 }

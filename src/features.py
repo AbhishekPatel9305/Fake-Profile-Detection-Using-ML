@@ -35,6 +35,26 @@ MODEL_FEATURE_COLUMNS: tuple[str, ...] = (
     *ENGINEERED_FEATURE_COLUMNS,
 )
 
+# Universal 3-count subset available across almost all public social APIs
+# (Bluesky, Mastodon, X basic counts, Instagram/TikTok headers) without
+# penalizing platforms that do not expose likes-given or listed counts.
+PUBLIC_RAW_COLUMNS: tuple[str, ...] = (
+    "statuses_count",
+    "followers_count",
+    "friends_count",
+)
+
+PUBLIC_ENGINEERED_COLUMNS: tuple[str, ...] = (
+    "followers_to_friends_ratio",
+    "statuses_per_follower",
+    "network_balance",
+)
+
+PUBLIC_MODEL_COLUMNS: tuple[str, ...] = (
+    *PUBLIC_RAW_COLUMNS,
+    *PUBLIC_ENGINEERED_COLUMNS,
+)
+
 FEATURE_LABELS: dict[str, str] = {
     "statuses_count": "Total posts / tweets",
     "followers_count": "Followers",
@@ -123,6 +143,40 @@ def build_feature_matrix(df: pd.DataFrame) -> pd.DataFrame:
         index=df.index,
     )
     return features[list(MODEL_FEATURE_COLUMNS)].astype(float)
+
+
+def build_public_feature_matrix(df: pd.DataFrame) -> pd.DataFrame:
+    """Compute the universal 6-feature matrix from 3 core public counts.
+
+    Used when scoring live profiles fetched from public APIs (Bluesky, Mastodon,
+    X basic metrics) or quick manual checks for Instagram/TikTok where
+    ``favourites_count`` and ``listed_count`` are not publicly exposed.
+    """
+    missing = validate_required_columns(df, PUBLIC_RAW_COLUMNS)
+    if missing:
+        raise ValueError(f"Missing required column(s): {', '.join(missing)}")
+
+    raw: dict[str, pd.Series] = {}
+    for col in PUBLIC_RAW_COLUMNS:
+        numeric = pd.to_numeric(df[col], errors="coerce").fillna(0.0).clip(lower=0.0)
+        raw[col] = numeric.astype(float)
+
+    statuses = raw["statuses_count"]
+    followers = raw["followers_count"]
+    friends = raw["friends_count"]
+
+    features = pd.DataFrame(
+        {
+            "statuses_count": statuses,
+            "followers_count": followers,
+            "friends_count": friends,
+            "followers_to_friends_ratio": followers / (friends + 1.0),
+            "statuses_per_follower": statuses / (followers + 1.0),
+            "network_balance": (followers - friends) / (followers + friends + 1.0),
+        },
+        index=df.index,
+    )
+    return features[list(PUBLIC_MODEL_COLUMNS)].astype(float)
 
 
 def compute_account_age_days(df: pd.DataFrame, reference_date: pd.Timestamp | None = None) -> pd.Series:
