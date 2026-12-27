@@ -1,5 +1,6 @@
 # Fake Social Media Profile Detection
 
+[![CI](https://github.com/AbhishekPatel9305/Fake-Profile-Detection-Using-ML/actions/workflows/ci.yml/badge.svg)](https://github.com/AbhishekPatel9305/Fake-Profile-Detection-Using-ML/actions/workflows/ci.yml)
 [![Live App](https://img.shields.io/badge/Live%20Demo-Streamlit-FF4B4B?logo=streamlit&logoColor=white)](https://fake-profile-detection-using-m-krudhceug2t9vqbvb9uebu.streamlit.app/)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![scikit-learn](https://img.shields.io/badge/scikit--learn-1.5%2B-F7931E?logo=scikitlearn&logoColor=white)](https://scikit-learn.org/)
