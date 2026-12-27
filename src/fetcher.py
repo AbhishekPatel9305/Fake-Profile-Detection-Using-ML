@@ -199,6 +199,17 @@ def parse_profile_url(raw_input: str) -> ParsedProfileUrl:
 
     # Instagram: https://instagram.com/{username}
     if host == "instagram.com" and len(segments) >= 1:
+        reserved = {"p", "reel", "reels", "stories", "explore", "accounts", "tv", "direct"}
+        if segments[0].lower() in reserved:
+            return ParsedProfileUrl(
+                platform="unknown",
+                platform_label="Instagram post/reel",
+                handle=text[:48],
+                canonical_url="",
+                host=host,
+                live_fetch_supported=False,
+                reason="That looks like an Instagram post/reel/page link, not a user profile. Paste a profile link like `https://www.instagram.com/username/`.",
+            )
         user = segments[0].lstrip("@")
         return ParsedProfileUrl(
             platform="instagram",
@@ -433,13 +444,50 @@ def fetch_profile_from_url(
         if parsed.platform == "x" and x_bearer_token:
             return _fetch_x_api(parsed, x_bearer_token.strip(), http)
         if parsed.platform in {"x", "instagram", "linkedin", "tiktok", "facebook"}:
-            return FetchedProfile(status="gated", parsed=parsed, message=parsed.reason)
+            return FetchedProfile(
+                status="gated",
+                parsed=parsed,
+                handle=parsed.handle,
+                message=parsed.reason,
+            )
     except requests.Timeout:
         return FetchedProfile(status="error", parsed=parsed, message=f"Request to {parsed.platform_label} timed out after {REQUEST_TIMEOUT_SECONDS}s.")
     except requests.RequestException as exc:
         return FetchedProfile(status="error", parsed=parsed, message=f"Network error while contacting {parsed.platform_label}: {exc}")
 
     return FetchedProfile(status="unsupported", parsed=parsed, message=parsed.reason)
+
+
+def analyze_handle_signals(handle: str) -> list[dict[str, str]]:
+    """Compute factual, non-ML username pattern checks for any pasted profile handle."""
+    clean = handle.strip().lstrip("@").split("@")[0]
+    if not clean:
+        return []
+
+    length = len(clean)
+    digits = sum(ch.isdigit() for ch in clean)
+    digit_ratio = digits / length if length else 0.0
+    lower = clean.lower()
+    promo_hits = [kw for kw in ("bot", "promo", "giveaway", "free", "crypto", "click", "follow", "dealz", "spam", "earn") if kw in lower]
+
+    signals: list[dict[str, str]] = [
+        {
+            "check": "Handle length",
+            "status": "Normal" if 3 <= length <= 20 else "Unusual",
+            "detail": f"{length} characters (`{clean}`).",
+        },
+        {
+            "check": "Digits in handle",
+            "status": "High" if digit_ratio >= 0.4 else ("Moderate" if digits >= 3 else "Low"),
+            "detail": f"{digits} digit(s) ({digit_ratio * 100:.0f}% of handle). Automated accounts often append many random digits.",
+        },
+        {
+            "check": "Promotional / bot keywords",
+            "status": "Flagged" if promo_hits else "None",
+            "detail": f"Matched: {', '.join(promo_hits)}" if promo_hits else "No common spam/bot keywords detected in username.",
+        },
+    ]
+    return signals
 
 
 def evaluate_github_trust_signals(profile: FetchedProfile) -> list[dict[str, str]]:

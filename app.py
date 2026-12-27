@@ -18,6 +18,7 @@ import streamlit as st
 from src.features import RAW_FEATURE_COLUMNS, validate_required_columns
 from src.fetcher import (
     FetchedProfile,
+    analyze_handle_signals,
     evaluate_github_trust_signals,
     fetch_profile_from_url,
     parse_profile_url,
@@ -454,28 +455,43 @@ def render_link_analyzer(full_bundle: ModelBundle, public_bundle: ModelBundle) -
         return
 
     if profile.status == "gated":
+        display_handle = profile.handle or profile.parsed.handle
         st.warning(
             profile.message,
-            title=f"{profile.parsed.platform_label} detected ({profile.handle}) — live API restricted",
+            title=f"{profile.parsed.platform_label} detected ({display_handle}) — live API restricted",
             icon=":material/lock:",
         )
         if profile.parsed.canonical_url:
             st.link_button(
-                f"Open {profile.handle} on {profile.parsed.platform_label} to copy counts",
+                f"Open {display_handle} on {profile.parsed.platform_label} to view its 3 public counts",
                 url=profile.parsed.canonical_url,
                 icon=":material/open_in_new:",
             )
 
+        handle_checks = analyze_handle_signals(display_handle)
+        if handle_checks:
+            with st.container(border=True):
+                st.markdown(f"#### Instant username check for `{display_handle}`")
+                st.caption("Heuristic pattern checks available without API access (separate from the ML risk model).")
+                st.dataframe(
+                    pd.DataFrame(handle_checks).rename(
+                        columns={"check": "Check", "status": "Result", "detail": "Details"}
+                    ),
+                    hide_index=True,
+                    width="stretch",
+                    alt=f"Heuristic username pattern checks for {display_handle}",
+                )
+
         with st.form("gated_quick_check_form", border=True):
-            st.markdown(f"#### Quick 3-count check for `{profile.handle}`")
-            st.caption("Copy the 3 numbers visible on the profile header — instant score with our universal model.")
+            st.markdown(f"#### Quick 3-count ML risk score for `{display_handle}`")
+            st.caption("Copy the 3 numbers visible on the profile header — instant ML verdict with no likes/listed penalty.")
             c1, c2, c3, c4 = st.columns(4)
             q_posts = c1.number_input("Posts / tweets / videos", min_value=0, value=120, step=10, key="q_posts")
             q_followers = c2.number_input("Followers", min_value=0, value=250, step=10, key="q_followers")
             q_following = c3.number_input("Following", min_value=0, value=180, step=10, key="q_following")
             q_age = c4.number_input("Age in days (optional)", min_value=0, value=0, step=30, key="q_age")
             q_submit = st.form_submit_button(
-                f"Score {profile.handle}",
+                f"Score {display_handle}",
                 type="primary",
                 icon=":material/analytics:",
                 width="stretch",

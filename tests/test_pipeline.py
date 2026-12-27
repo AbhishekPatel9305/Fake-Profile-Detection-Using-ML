@@ -232,6 +232,10 @@ def test_fetch_profile_from_url_bluesky_and_mastodon_mocked() -> None:
     ig_profile = fetch_profile_from_url("https://www.instagram.com/instagram/")
     assert ig_profile.status == "gated"
     assert ig_profile.parsed.platform == "instagram"
+    assert ig_profile.handle == "@instagram"
+
+    ig_reel = parse_profile_url("https://www.instagram.com/reel/ABC123/")
+    assert ig_reel.platform == "unknown"
 
 
 def test_github_trust_signals() -> None:
