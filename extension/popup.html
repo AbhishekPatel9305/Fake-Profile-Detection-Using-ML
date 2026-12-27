@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Fake Profile Detector</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <main class="popup">
+    <header class="header">
+      <div class="brand">
+        <img src="icons/icon48.png" alt="Shield icon" width="24" height="24" />
+        <div>
+          <h1>Fake Profile Detector</h1>
+          <p class="subtitle">Local ML risk check · Zero tracking</p>
+        </div>
+      </div>
+      <span id="platformBadge" class="badge badge-neutral">Scanning…</span>
+    </header>
+
+    <section id="statusBanner" class="banner hidden" role="status"></section>
+
+    <section id="resultCard" class="card hidden">
+      <div class="score-row">
+        <div class="ring-wrap">
+          <svg class="ring" viewBox="0 0 100 100" aria-hidden="true">
+            <circle class="ring-track" cx="50" cy="50" r="42"></circle>
+            <circle id="ringArc" class="ring-arc" cx="50" cy="50" r="42" stroke-dasharray="264" stroke-dashoffset="264"></circle>
+          </svg>
+          <div class="ring-center">
+            <strong id="fakePct">--%</strong>
+            <span>Fake risk</span>
+          </div>
+        </div>
+        <div class="verdict">
+          <span id="riskTier" class="tier">Checking…</span>
+          <h2 id="verdictTitle">—</h2>
+          <p id="handleText" class="handle"></p>
+          <p id="confidenceText" class="meta"></p>
+        </div>
+      </div>
+
+      <div class="ratios">
+        <div class="ratio-chip">
+          <span>Followers / Following</span>
+          <strong id="ratioFollow">—</strong>
+        </div>
+        <div class="ratio-chip">
+          <span>Posts / Follower</span>
+          <strong id="ratioPosts">—</strong>
+        </div>
+        <div class="ratio-chip">
+          <span>Network balance</span>
+          <strong id="ratioBalance">—</strong>
+        </div>
+      </div>
+
+      <div class="reasons">
+        <h3>Why this score?</h3>
+        <div id="reasonsList"></div>
+      </div>
+    </section>
+
+    <section class="card form-card">
+      <div class="form-head">
+        <h3>Detected counts</h3>
+        <span class="hint">Edit &amp; re-score anytime</span>
+      </div>
+      <div class="inputs-grid">
+        <label>
+          <span>Posts</span>
+          <input id="inputPosts" type="number" min="0" step="1" placeholder="e.g. 120" />
+        </label>
+        <label>
+          <span>Followers</span>
+          <input id="inputFollowers" type="number" min="0" step="1" placeholder="e.g. 450" />
+        </label>
+        <label>
+          <span>Following</span>
+          <input id="inputFollowing" type="number" min="0" step="1" placeholder="e.g. 280" />
+        </label>
+      </div>
+      <div class="actions">
+        <button id="rescoreBtn" type="button" class="btn btn-primary">Re-score profile</button>
+        <button id="rescanBtn" type="button" class="btn btn-ghost">Re-read page</button>
+      </div>
+    </section>
+
+    <footer class="footer">
+      Runs the exported 250-tree Random Forest offline · Treat scores as a risk signal, not proof.
+    </footer>
+  </main>
+
+  <script src="predictor.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

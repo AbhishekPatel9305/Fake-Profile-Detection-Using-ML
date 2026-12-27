@@ -11,6 +11,7 @@ A clean, production-structured machine learning project and interactive **Stream
   - **X / Twitter** (`x.com/...`) — optional official API v2 Bearer Token (`X_BEARER_TOKEN` in `st.secrets` or UI), or instant 5-second manual fallback
   - **Instagram / TikTok / LinkedIn / Facebook** — transparent API/login-wall notice (zero illegal scraping or CAPTCHA bypass) + clickable link + instant 3-count quick check
 - **Check manually (two models):** Choose **Full 5-count** (X/Twitter-style counts) or **Quick 3-count** (posts, followers, following only — prevents unfair `likes = 0` penalties on platforms that omit likes-given). Includes risk gauge, counterfactual explanations (`Δ P(Fake)` in percentage points vs genuine median), derived ratios, and advisory context notes.
+- **Chrome Extension (1-click on Instagram / X / TikTok / Bluesky / Mastodon):** Load the `extension/` folder (Manifest V3) to read visible profile stats directly from any open browser tab and run the **exact exported 250-tree Random Forest (`extension/model.json`, ~177 KB) 100% offline** — zero typing, zero paid APIs, zero server, zero data leaving your browser. See [extension/README.md](extension/README.md).
 - **Bulk CSV scan:** Upload any CSV with the 5 required columns, preview risk distribution, filter by tier, and download the scored report (`fake_profile_scan_results.csv`). Includes a one-click sample CSV template and demo batch.
 - **Model insights & fairness audit:** Interactive comparison of 5 ML pipelines, permutation feature importance, confusion matrix, learning curve, and a quantitative audit explaining why the `lang` column was removed.
 
@@ -88,6 +89,13 @@ Fake-Profile-Detection-Using-ML/
 ├── data/
 │   ├── users.csv              # Genuine profiles (MIB Twitter E13)
 │   └── fusers.csv             # Fake profiles (MIB Twitter INT)
+├── extension/                 # Manifest V3 Chrome Extension (offline JS Random Forest)
+│   ├── manifest.json          # Minimal permissions (activeTab, scripting)
+│   ├── model.json             # Exact exported 250-tree model (~177 KB)
+│   ├── content.js             # Read-only DOM stat reader (IG, X, Bluesky, Mastodon, TikTok)
+│   ├── predictor.js           # Pure JS Random Forest + counterfactual explanations
+│   ├── popup.html / .css / .js
+│   └── icons/                 # 16, 48, 128 px shield icons
 ├── models/
 │   ├── best_model.joblib      # Full 10-feature pipeline
 │   ├── public_api_model.joblib # Universal 6-feature pipeline (3 public counts)
